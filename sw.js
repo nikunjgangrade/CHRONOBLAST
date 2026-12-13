@@ -1,76 +1,28 @@
-// ChronoBlast Service Worker — v9
-// Served as a real .js file on GitHub Pages so SW registration works on HTTPS.
-
-const CACHE_NAME = 'chronoblast-v9';
-const SHELL = [
-  './',
-  './ChronoBlast_V9.html',
-  './sw.js'
-];
-
-// Install — cache the app shell immediately
-self.addEventListener('install', e => {
-  e.waitUntil(
-    caches.open(CACHE_NAME)
-      .then(cache => cache.addAll(SHELL))
-      .then(() => self.skipWaiting())
-  );
+// ChronoBlast v10 service worker. Scope-relative cache keys support project pages.
+const CACHE_NAME = 'chronoblast-v10';
+const APP = './ChronoBlast_V10.html';
+const SHELL = ['./', APP, './sw.js'];
+self.addEventListener('install', event => {
+  event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting()));
 });
-
-// Activate — wipe any old caches from previous versions
-self.addEventListener('activate', e => {
-  e.waitUntil(
-    caches.keys()
-      .then(keys => Promise.all(
-        keys
-          .filter(k => k !== CACHE_NAME)
-          .map(k => caches.delete(k))
-      ))
-      .then(() => self.clients.claim())
-  );
+self.addEventListener('activate', event => {
+  event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k.startsWith('chronoblast-') && k !== CACHE_NAME).map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });
-
-// Fetch — cache-first for shell assets, network-first for everything else
-self.addEventListener('fetch', e => {
-  if (e.request.method !== 'GET') return;
-
-  const url = new URL(e.request.url);
-
-  // Skip cross-origin requests (Google Fonts, etc.)
-  if (url.origin !== location.origin) return;
-
-  // Cache-first for our shell files
-  const isShell = SHELL.some(s => url.pathname.endsWith(s.replace('./', '/')))
-    || url.pathname === '/'
-    || url.pathname.endsWith('/CHRONOBLAST/')
-    || url.pathname.endsWith('ChronoBlast_V9.html');
-
-  if (isShell) {
-    e.respondWith(
-      caches.match(e.request).then(cached => {
-        if (cached) {
-          // Serve cache immediately, update in background
-          fetch(e.request).then(res => {
-            if (res && res.status === 200) {
-              caches.open(CACHE_NAME).then(c => c.put(e.request, res.clone()));
-            }
-          }).catch(() => {});
-          return cached;
-        }
-        // Not cached yet — fetch and cache
-        return fetch(e.request).then(res => {
-          if (res && res.status === 200) {
-            const clone = res.clone();
-            caches.open(CACHE_NAME).then(c => c.put(e.request, clone));
-          }
-          return res;
-        }).catch(() => caches.match('./ChronoBlast_V9.html'));
-      })
-    );
-  }
+self.addEventListener('fetch', event => {
+  const req = event.request;
+  if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
+  const url = new URL(req.url);
+  const shellRequest = SHELL.some(path => new URL(path, self.registration.scope).pathname === url.pathname);
+  if (!shellRequest) return;
+  event.respondWith((async () => {
+    const cache = await caches.open(CACHE_NAME);
+    try {
+      const fresh = await fetch(req);
+      if (fresh.ok) await cache.put(req, fresh.clone());
+      return fresh;
+    } catch (_) {
+      return (await cache.match(req)) || (await cache.match(new URL(APP, self.registration.scope).href)) || Response.error();
+    }
+  })());
 });
-
-// Message handler — allows the page to trigger SW updates
-self.addEventListener('message', e => {
-  if (e.data === 'skipWaiting') self.skipWaiting();
-});
+self.addEventListener('message', event => { if (event.data === 'skipWaiting') self.skipWaiting(); });
