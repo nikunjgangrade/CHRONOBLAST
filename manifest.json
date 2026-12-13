@@ -2,7 +2,7 @@
   "name": "ChronoBlast",
   "short_name": "ChronoBlast",
   "description": "Focus timer with Pomodoro, Stopwatch, Tasks & Goal Tracking",
-  "start_url": ".",
+  "start_url": "./ChronoBlast_V10.html",
   "display": "standalone",
   "orientation": "portrait",
   "background_color": "#06080d",
