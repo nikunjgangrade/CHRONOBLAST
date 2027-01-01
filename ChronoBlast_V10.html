@@ -2164,15 +2164,23 @@ const Audio = (() => {
     start:   () => { tone(660,'sine',0.12,0.1); tone(880,'sine',0.08,0.05,0.05); },
     pause:   () => { tone(550,'sine',0.1,0.09); },
     lap:     () => { tone(780,'sine',0.07,0.08); tone(920,'sine',0.06,0.06,0.06); },
-    tick:    () => { tone(1200,'sine',0.03,0.04); },
-    phase:   () => { tone(523,'sine',0.15,0.1); tone(659,'sine',0.15,0.1,0.12); tone(784,'sine',0.2,0.12,0.24); },
-    // Timer done — soft ascending chime, feels like release not alarm
-    done: () => {
-      [[0,440],[0.15,554],[0.3,659],[0.48,784],[0.68,880]].forEach(([d,f]) => {
-        tone(f,'sine',0.45,0.11,d);
-        if(d > 0) tone(f*0.5,'sine',0.4,0.04,d); // warm undertone
+    tick:    () => { tone(1450,'triangle',0.045,0.075); },
+    countdown: n => {
+      const f = n === 3 ? 880 : n === 2 ? 1046 : 1318;
+      tone(f, 'triangle', 0.16, 0.20);
+      tone(f * 2, 'sine', 0.12, 0.055, 0.015);
+    },
+    timerEnd: () => {
+      // Clear, short paired chime with a little more presence than the old soft sine-only cue.
+      [[0,880],[0.18,1175],[0.48,1568]].forEach(([d,f]) => {
+        tone(f, 'triangle', 0.34, 0.22, d);
+        tone(f / 2, 'sine', 0.38, 0.085, d);
       });
     },
+
+    phase:   () => { tone(523,'sine',0.15,0.1); tone(659,'sine',0.15,0.1,0.12); tone(784,'sine',0.2,0.12,0.24); },
+    // Distinct completion cue; retain the old musical contour with brighter, clearer attack.
+    done: () => Audio.timerEnd(),
     // Task complete — distinct from timer done, feels like achievement
     taskDone: () => {
       tone(523,'sine',0.12,0.09);
@@ -2182,14 +2190,8 @@ const Audio = (() => {
       // Warm harmonic layer
       tone(392,'sine',0.35,0.05,0.1);
     },
-    // Pomodoro work complete — more celebratory
-    pomoDone: () => {
-      [0,0.12,0.26,0.42,0.6].forEach((d,i) => {
-        const freqs = [523,659,784,880,1046];
-        tone(freqs[i],'sine',0.28,0.13,d);
-      });
-      tone(261,'sine',0.5,0.06,0.1);
-    }
+    // Pomodoro phase completion — a crisp, unmistakable end cue.
+    pomoDone: () => Audio.timerEnd()
   };
 })();
 
@@ -2408,6 +2410,8 @@ const FocusMusic = (() => {
   const obj = {
     play() {
       ensure();
+      // Cancel a pending fade-out teardown if the user resumes quickly.
+      if (_fadeTimer) { clearTimeout(_fadeTimer); _fadeTimer = null; }
       if (_playing) return;
       _playing = true;
       buildGraph();
@@ -2423,7 +2427,12 @@ const FocusMusic = (() => {
       _playing = false;
       _updateUI();
     },
-    stop() { obj.pause(); },
+    stop() {
+      if (!_playing) return;
+      _playing = false;
+      fadeTo(0, 0.18, () => { teardown(); _updateUI(); });
+      _updateUI();
+    },
     toggle() { _playing ? obj.pause() : obj.play(); },
     isPlaying() { return _playing; },
     setVolume(v) {
@@ -2784,6 +2793,7 @@ const TM = (() => {
       } else {
         Store.record('Timer', orig, '', null);
       }
+      FocusMusic.stop();
       Audio.done();
     }
   };
@@ -2838,7 +2848,7 @@ const TM = (() => {
       if (state.running && rem > 0) { startTs = Date.now() - (orig-rem); run = true; ticker.start(); display.classList.add('running'); card.classList.add('running-glow'); btnStart.textContent='Pause'; }
     },
     reset() {
-      ticker.stop(); run = false; rem = 0; total = 0; orig = 0; lastWarnTick = -1;
+      ticker.stop(); FocusMusic.stop(); run = false; rem = 0; total = 0; orig = 0; lastWarnTick = -1;
       document.getElementById('tm-input-section').style.display = '';
       document.getElementById('tm-ring-wrap').classList.remove('show');
       document.getElementById('done-bar').classList.remove('show');
@@ -2861,7 +2871,9 @@ function setPreset(h,m,s){ document.getElementById('tm-h').value=h; document.get
 const Pomo = (() => {
   const MODES = [{work:25,rest:5},{work:50,rest:10},{work:100,rest:20},{work:200,rest:40}];
   let mode=0, phase='work', round=1, run=false;
-  let startTs=0, rem=0, orig=0, rounds=[], lastTick=-1;
+  // Initialize internal countdown state to match the visible 25-minute default.
+  // Without this, the first start sees orig=0, immediately ends, and credits a full round.
+  let startTs=0, rem=MODES[0].work*60000, orig=MODES[0].work*60000, rounds=[], lastTick=-1;
 
   const tick = () => {
     rem = Math.max(0, orig - (Date.now() - startTs));
@@ -2872,26 +2884,34 @@ const Pomo = (() => {
     if (rem <= 10000 && rem > 0) {
       document.getElementById('pomo-display').classList.add('warning');
       const sec = Math.floor(rem/1000);
-      if (sec !== lastTick) { lastTick = sec; Audio.tick(); }
+      if (sec !== lastTick) {
+        lastTick = sec;
+        if (sec >= 1 && sec <= 3) Audio.countdown(sec);
+        else Audio.tick();
+      }
     }
     if (rem <= 0) { ticker.stop(); phaseEnd(); }
   };
 
   const ticker = makeTicker(tick, 250);
 
-  const phaseEnd = () => {
+  const phaseEnd = (completed=true) => {
+    // Stop focus audio at every Pomodoro phase boundary (work end and break end).
+    FocusMusic.stop();
     const m = MODES[mode];
     if (phase === 'work') {
       const workMs = m.work*60000;
-      rounds.push({ round, phase:'work', ms:workMs, date:new Date().toISOString() });
-      const activeGoalId = Mirror.getActiveId();
-      if (activeGoalId) {
-        // Auto-credit immediately — no toast timeout to race against (Mirror fix)
-        Store.record('Pomodoro', workMs, '', activeGoalId);
-        Mirror.render();
-        CreditToast.showConfirmed(activeGoalId, workMs);
-      } else {
-        Store.record('Pomodoro', workMs, '', null);
+      if (completed) {
+        rounds.push({ round, phase:'work', ms:workMs, date:new Date().toISOString() });
+        const activeGoalId = Mirror.getActiveId();
+        if (activeGoalId) {
+          // Credit only a naturally completed work interval, never a manual skip.
+          Store.record('Pomodoro', workMs, '', activeGoalId);
+          Mirror.render();
+          CreditToast.showConfirmed(activeGoalId, workMs);
+        } else {
+          Store.record('Pomodoro', workMs, '', null);
+        }
       }
       phase='rest'; orig=m.rest*60000; rem=orig; lastTick=-1;
       document.getElementById('pomo-phase-badge').textContent = 'Rest';
@@ -2950,7 +2970,7 @@ const Pomo = (() => {
       if (!run) this.reset();
     },
     reset() {
-      ticker.stop(); run=false; phase='work'; round=1;
+      ticker.stop(); FocusMusic.stop(); run=false; phase='work'; round=1;
       const m = MODES[mode]; orig=m.work*60000; rem=orig; lastTick=-1;
       document.getElementById('pomo-display').textContent = Fmt.mss(rem);
       document.getElementById('pomo-display').className = 'pomo-big-time';
@@ -2988,7 +3008,7 @@ const Pomo = (() => {
         Audio.pause();
       }
     },
-    skip() { ticker.stop(); rem=0; phaseEnd(); },
+    skip() { ticker.stop(); rem=0; phaseEnd(false); },
     renderHistory() {
       // Bug 3 fix: rebuild from session store so history survives page refresh
       const todayKey = Fmt.todayKey();
